@@ -1,0 +1,25 @@
+{
+  "name": "openchamber-usage-forecast",
+  "version": "1.0.0",
+  "private": true,
+  "description": "See when Claude, Codex and OpenCode Go quotas may run out in OpenChamber Work Status.",
+  "license": "MIT",
+  "type": "module",
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": { "openchamber": ">=2.6.1" },
+    "contributes": {
+      "panel": { "id": "usage-forecast", "name": "Usage Forecast", "icon": "line-chart" },
+      "statusSection": {
+        "title": "Usage Forecast", "entry": "status/index.html",
+        "height": 260, "defaultExpanded": true, "requiresProject": false
+      },
+      "service": { "entry": "service/main.js", "runtime": "host" }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "build": "bun build src/main.js --outfile status/main.js --target browser --format iife --no-env-file"
+  },
+  "devDependencies": { "@openchamber/sdk": "2.6.1" }
+}

@@ -1,0 +1,29 @@
+* { box-sizing:border-box }
+body { margin:0; background:transparent; color:var(--oc-fg); font:13px/1.35 var(--oc-font,sans-serif); font-variant-numeric:tabular-nums; scrollbar-width:thin; scrollbar-color:var(--oc-border) transparent }
+main { padding:2px 4px 5px; container-type:inline-size }
+h2,p { margin:0 }
+h2 { font-size:13px; margin:10px 0 4px; font-weight:600 }
+.legend,small,p { font-size:11.5px; color:var(--oc-muted) }
+.legend,.head,.tail { display:flex; align-items:baseline; gap:6px; flex-wrap:wrap }
+.legend { gap:11px; align-items:center }
+.legend span::before { content:''; display:inline-block; width:15px; margin-right:4px; border-top:2px solid var(--oc-info-text); vertical-align:middle }
+.legend span:nth-child(2)::before { border-top:2px dashed var(--oc-fg) }
+.legend span:last-child::before { border-top:2px dotted currentColor }
+.head,.tail { justify-content:space-between }
+.meter { margin-block:6px; outline-offset:1px; border-radius:3px }
+.meter:focus-visible { outline:2px solid var(--oc-focus) }
+.compact { display:grid; grid-template-columns:58px minmax(30px,1fr) 108px; gap:6px; align-items:center }
+.name,.result { overflow-wrap:anywhere }
+.name { min-width:0 }
+.result { text-align:end; font-size:12px; font-weight:600; margin-inline-start:auto }
+.result small,.compact small { display:block; font-weight:400 }
+.early { color:var(--oc-warning-text) }
+.safe { color:var(--oc-success-text) }
+.spent { color:var(--oc-error-text) }
+.plot { display:flex; gap:3px; min-width:0; align-items:stretch; margin-block:2px; direction:ltr }
+.scale { display:flex; flex-direction:column; justify-content:space-between; text-align:right; font-size:11px }
+svg { display:block; min-width:0; width:100%; color:var(--oc-muted); overflow:visible }
+svg text { font:11px var(--oc-font,sans-serif) }
+button { font:inherit; color:var(--oc-fg); background:transparent; border:0; padding:4px; cursor:pointer }
+button:hover,button:focus-visible { background:var(--oc-hover) }
+@container(max-width:230px) { .compact { grid-template-columns: minmax(0,1fr) auto } .compact .plot { grid-area:2 / 1 / 3 / 3 } }
