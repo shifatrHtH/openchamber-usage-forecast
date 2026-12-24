@@ -1,50 +1,77 @@
 import { connectHost } from '@openchamber/sdk';
 import { applyHostReady } from '@openchamber/sdk/ui';
-import { meterKey, observe, SAMPLE } from '../service/forecast.js';
+import { meterKey, SAMPLE } from '../service/forecast.js';
+import { appendReading, clearHistory } from './history.js';
 import { render } from './chart.js';
 
 const host = connectHost();
 const root = document.querySelector('#root');
-const device = {scope:'device'};
 let started = false, busy = false, canSave = false, locale, current, lastFetch = 0;
-
-// One installation-scoped slot per bound meter. No account scope means no disk writes.
-async function append(meter) {
-  let previous = current?.meters.find(m=>meterKey(m)===meterKey(meter));
-  if (!canSave || !meter.scope) return observe(meter,previous);
+let paused = false;
+const footer = document.createElement('footer');
+const message = document.createElement('small');
+const clear = document.createElement('button');
+const cancel = document.createElement('button');
+const confirm = document.createElement('button');
+footer.hidden = true;
+footer.append(message,clear,cancel,confirm);
+root.after(footer);
+clear.textContent = 'Clear history';
+cancel.textContent = 'Cancel';
+confirm.textContent = 'Clear all';
+confirm.hidden = cancel.hidden = true;
+clear.onclick = () => {
+  message.textContent = 'Clear all providers’ readings on this device?';
+  clear.hidden = true;
+  confirm.hidden = cancel.hidden = false;
+  cancel.focus();
+};
+cancel.onclick = () => {
+  confirm.hidden = cancel.hidden = true;
+  clear.hidden = false;
+  paint();
+  clear.focus();
+};
+footer.onkeydown = event => {
+  if (event.key === 'Escape' && !cancel.hidden && !busy) cancel.click();
+};
+confirm.onclick = async () => {
+  if (busy) return;
+  busy = confirm.disabled = cancel.disabled = true;
   try {
-    const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(meterKey(meter)));
-    const slot = 'quota.'+Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
-    if (!previous) {
-      const saved = await host.storage.get(slot,device);
-      if (saved?.scope === meter.scope && saved.reset === meter.reset && Array.isArray(saved.points) && saved.points.length <= 3361) {
-        let at = meter.reset - meter.duration - 1, used = 0;
-        const points = [];
-        for (const [seconds, percent] of saved.points) {
-          const time = meter.reset + seconds * 1000;
-          if (!Number.isInteger(seconds) || time <= at || time > meter.at || !Number.isFinite(percent) || percent < used || percent > 100) throw Error('Invalid history');
-          points.push([time,percent]);
-          at = time;
-          used = percent;
-        }
-        if (points.length) previous = {...meter,at,used,points};
-      }
-    }
-    const next = observe(meter,previous);
-    const points = next.points.map(([t,p])=>[Math.trunc((t-next.reset)/1000),Math.round(p*100)/100]);
-    await host.storage.set(slot,{scope:next.scope,reset:next.reset,points},device);
-    return next;
-  } catch { return observe(meter,previous); }
+    await clearHistory(canSave ? host.storage : null);
+    paused = true;
+    current = {meters:[],errors:[],notice:'History cleared. Refresh to resume recording.'};
+    cancel.hidden = confirm.hidden = true;
+    clear.hidden = false;
+    paint();
+  } catch {
+    message.textContent = 'Could not clear all history. Try again.';
+  } finally {
+    busy = confirm.disabled = cancel.disabled = false;
+  }
+};
+
+function append(meter) {
+  const prior = current?.meters.find(m=>meterKey(m)===meterKey(meter));
+  return appendReading(meter,prior,canSave ? host.storage : null);
 }
 
 function paint() {
   if (!current) return;
   render(root,current,locale);
+  footer.hidden = paused;
+  if (confirm.hidden) {
+    const memoryOnly = !canSave || current.meters.some(m=>!m.stored);
+    message.textContent = memoryOnly ? 'Some history is only in this view.' : current.meters.some(m=>m.past.length)
+      ? 'Saved on this device' : 'History appears after a reset.';
+  }
 }
 
 async function refresh() {
-  if (busy || document.hidden) return;
-  busy = true;
+  if (busy || document.hidden || !confirm.hidden) return;
+  paused = false;
+  busy = clear.disabled = true;
   root.setAttribute('aria-busy','true');
   try {
     const response = await host.serviceRequest({method:'GET',path:'/snapshot'});
@@ -60,7 +87,7 @@ async function refresh() {
     current = {meters:(current?.meters ?? []).map(m=>({...m,stale:true})),errors:[],notice};
   } finally {
     lastFetch = Date.now();
-    busy = false;
+    busy = clear.disabled = false;
     root.removeAttribute('aria-busy');
     paint();
   }
@@ -84,7 +111,7 @@ host.onReady(ctx=>{
   });
   observer.observe(document.body);
   const tick=()=>{
-    if (document.hidden) return;
+    if (document.hidden || paused || !confirm.hidden) return;
     if (Date.now()-lastFetch >= SAMPLE-10000) void refresh();
     else paint();
   };

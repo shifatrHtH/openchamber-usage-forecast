@@ -1846,10 +1846,101 @@ ${GUEST_UI_LOOK_CSS}`;
     return { state: "safe", left: Math.max(0, 100 - m.used - rate * (m.reset - m.at)) };
   }
 
+  // src/history.js
+  var device = { scope: "device" };
+  var limit = 3;
+  function record(meter, prior) {
+    if (prior && (prior.scope !== meter.scope || meterKey(prior) !== meterKey(meter)))
+      prior = null;
+    const past = [...prior?.past ?? []];
+    const start = meter.reset - meter.duration;
+    if (prior && prior.reset <= start)
+      past.push({ reset: prior.reset, points: prior.points });
+    return { ...observe(meter, prior), past: past.filter((c) => c.reset <= start).slice(-limit) };
+  }
+  async function slotFor(meter) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(meterKey(meter)));
+    return "quota." + Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, "0")).join("");
+  }
+  function encode(cycle, scope) {
+    const points = cycle.points.map(([t, p]) => [Math.floor((t - cycle.reset) / 1000), Math.round(p * 100) / 100]);
+    return { scope, reset: cycle.reset, points };
+  }
+  function decode(saved, meter) {
+    if (!saved || saved.scope !== meter.scope || !Number.isSafeInteger(saved.reset) || !Array.isArray(saved.points) || !saved.points.length || saved.points.length > meter.duration / SAMPLE + 1)
+      return null;
+    let at = saved.reset - meter.duration - 1, used = 0;
+    const points = [];
+    for (const pair of saved.points) {
+      if (!Array.isArray(pair))
+        return null;
+      const [seconds, percent] = pair;
+      const time = saved.reset + seconds * 1000;
+      if (!Number.isInteger(seconds) || seconds > 0 || time <= at || time > meter.at || !Number.isFinite(percent) || percent < used || percent > 100)
+        return null;
+      points.push([time, percent]);
+      at = time;
+      used = percent;
+    }
+    return { reset: saved.reset, points };
+  }
+  async function appendReading(meter, prior, storage) {
+    let next = record(meter, prior);
+    if (!storage)
+      return { ...next, stored: false };
+    try {
+      const slot = await slotFor(meter);
+      const saved = await storage.get(slot, device);
+      const resets = Array.isArray(saved?.past) ? saved.past.filter(Number.isSafeInteger).slice(-limit) : [];
+      const current = decode(saved, meter);
+      if (current) {
+        const [at, used] = current.points.at(-1);
+        const past = [];
+        let end = current.reset - meter.duration;
+        for (const reset of [...resets].reverse()) {
+          if (reset > end)
+            continue;
+          const cached = prior?.scope === meter.scope && prior.past?.find((c) => c.reset === reset);
+          const cycle = cached || decode(await storage.get(`${slot}.${reset}`, device), meter);
+          if (cycle?.reset !== reset)
+            continue;
+          past.unshift(cycle);
+          end = reset - meter.duration;
+        }
+        next = record(meter, { ...meter, ...current, at, used, past });
+      } else if (prior?.stored) {
+        next = record(meter, null);
+      }
+      const past = next.past.map((c) => c.reset);
+      for (const cycle of next.past) {
+        if (!resets.includes(cycle.reset) || saved?.scope !== meter.scope) {
+          await storage.set(`${slot}.${cycle.reset}`, encode(cycle, meter.scope), device);
+        }
+      }
+      await storage.set(slot, { ...encode(next, meter.scope), past }, device);
+      for (const reset of resets)
+        if (!past.includes(reset))
+          await storage.delete(`${slot}.${reset}`, device);
+      return { ...next, stored: true };
+    } catch {
+      return { ...next, stored: false };
+    }
+  }
+  async function clearHistory(storage) {
+    if (!storage)
+      return;
+    for (const key of await storage.keys(device)) {
+      if (/^quota\.[a-f0-9]{64}(?:\.\d+)?$/.test(key))
+        await storage.delete(key, device);
+    }
+  }
+
   // src/chart.js
   var svgNS = "http://www.w3.org/2000/svg";
   var ink = "var(--oc-info-text)";
   var list = new Map;
+  var ordinals = new Intl.PluralRules("en", { type: "ordinal" });
+  var suffixes = { one: "st", two: "nd", few: "rd", other: "th" };
   function el2(tag, cls, text) {
     const node = document.createElement(tag);
     if (cls)
@@ -1866,7 +1957,8 @@ ${GUEST_UI_LOOK_CSS}`;
       scale.append(el2("span", "", "100%"), el2("span", "", "0%"));
       box.append(scale);
     }
-    const w = focus ? 236 : 94, height = focus ? 86 : 40;
+    const archived = f.state === "past";
+    const w = focus ? 236 : 94, height = focus ? 86 : archived ? 31 : 40;
     const right = w - 5, bottom = height - 5;
     const x = (time) => right - (m.reset - time) * (w - 10) / m.duration;
     const y = (used) => 5 + used * (height - 10) / 100;
@@ -1894,7 +1986,8 @@ ${GUEST_UI_LOOK_CSS}`;
       line(`M5 ${height / 2}H${right}`, "currentColor", 1, "2 4", 0.4);
       line(`M5 5L${right} ${bottom}`, "currentColor", 1.4, "2 4");
     }
-    line(`M${here} 5V${bottom}`, "currentColor", 1, "none", 0.7);
+    if (!archived)
+      line(`M${here} 5V${bottom}`, "currentColor", 1, "none", 0.7);
     let previous = 0, segment = [];
     function trace() {
       if (!segment.length)
@@ -1931,7 +2024,7 @@ ${GUEST_UI_LOOK_CSS}`;
       line(`M${here} ${level}L${right} ${target}`, safe, 2, "4 3");
       draw("circle", { cx: right, cy: target, r: 2.6, fill: "var(--oc-bg)", stroke: safe, "stroke-width": 1.7 });
     }
-    draw("circle", { cx: here, cy: level, r: focus ? 3.8 : 3, fill: ink, stroke: "var(--oc-bg)", "stroke-width": 1.5 });
+    draw("circle", { cx: here, cy: level, r: focus ? 3.8 : archived ? 2.5 : 3, fill: ink, stroke: "var(--oc-bg)", "stroke-width": 1.5 });
     if (focus && here < right - 32)
       draw("text", { x: here + 4, y: level > height / 2 ? 15 : bottom - 3, fill: "var(--oc-fg)" }, "Now");
     box.append(svg);
@@ -1945,14 +2038,18 @@ ${GUEST_UI_LOOK_CSS}`;
     section.tabIndex = 0;
     section.setAttribute("role", "img");
     const weekly = m.duration > 5 * HOUR;
-    const fmt = (timestamp, date) => new Intl.DateTimeFormat(locale, {
-      ...date ? { month: "short", day: "numeric" } : {},
-      hour: "numeric",
-      minute: "2-digit"
-    }).format(timestamp);
+    const clock = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
+    const fmt = (timestamp, showDay) => {
+      const time = clock.format(timestamp);
+      if (!showDay)
+        return time;
+      const day = new Date(timestamp).getDate();
+      return `${day}${suffixes[ordinals.select(day)]}, ${time}`;
+    };
     const windowName = weekly ? "Weekly" : "5-hour";
     const current = `${Math.round(100 - m.used)}% left`;
-    const reset = `Reset ${fmt(m.reset, weekly || new Date(m.reset).toDateString() !== new Date(now).toDateString())}`;
+    const resetTime = fmt(m.reset, weekly || new Date(m.reset).toDateString() !== new Date(now).toDateString());
+    const reset = `Reset ${resetTime}`;
     const name = el2("div", focus ? "head" : "name", m.model || windowName);
     name.append(el2(focus ? "span" : "small", "", current));
     let main, sub;
@@ -1964,19 +2061,39 @@ ${GUEST_UI_LOOK_CSS}`;
         sub = `${minutes >= 60 ? Math.floor(minutes / 60) + "h " : ""}${minutes % 60}m left`;
     } else if (f.state === "safe") {
       main = `≈${Math.round(f.left)}% left`;
-      sub = "at reset";
     } else
       main = { spent: "Limit reached", learning: "Estimating pace", stale: "Refresh needed" }[f.state];
     const result = el2("div", "result " + f.state, main);
+    if (f.state === "safe")
+      result.append(el2("small", "", resetTime));
     if (sub)
       result.append(el2("small", "", sub));
     const details = [providers[m.id], m.model, windowName, current, f.state === "early" ? `Estimated cutoff ${main}` : main, sub, reset, `Updated ${fmt(m.at, false)}`].filter(Boolean).join(" · ");
     section.setAttribute("aria-label", details);
     section.title = details;
     const tail = el2("div", "tail");
-    if (focus)
-      tail.append(el2("small", "", reset), result);
+    if (focus) {
+      if (f.state !== "safe")
+        tail.append(el2("small", "", reset));
+      tail.append(result);
+    }
     section.replaceChildren(name, plot(m, f, focus), focus ? tail : result);
+    if (m.past.length) {
+      const strip = el2("div", "history");
+      const readings = [];
+      for (const cycle of m.past) {
+        const [at, used] = cycle.points.at(-1);
+        const label = fmt(cycle.reset, true);
+        const description = `Reset ${label} · Last reading: ${Math.round(100 - used)}% left at ${fmt(at, true)}`;
+        const item = el2("div", "cycle");
+        item.title = description;
+        item.append(plot({ ...cycle, duration: m.duration, at, used }, { state: "past" }, false), el2("small", "", label));
+        strip.append(item);
+        readings.push(description);
+      }
+      section.append(strip);
+      section.setAttribute("aria-label", `${details}. Previous cycles: ${readings.join("; ")}`);
+    }
     return section;
   }
   function render(root, snapshot, locale, now = Date.now()) {
@@ -1989,6 +2106,8 @@ ${GUEST_UI_LOOK_CSS}`;
       for (const text of ["Actual", "Forecast", "Even pace"])
         legend.append(el2("span", "", text));
       content.append(legend);
+      if (rows.some((r) => r.m.past.length))
+        content.append(el2("p", "history-note", "Earlier cycles below each graph · oldest first"));
     }
     const keys = new Set(rows.map((row) => meterKey(row.m)));
     for (const key of list.keys())
@@ -2016,54 +2135,77 @@ ${GUEST_UI_LOOK_CSS}`;
   // src/main.js
   var host = connectHost();
   var root = document.querySelector("#root");
-  var device = { scope: "device" };
   var started = false;
   var busy = false;
   var canSave = false;
   var locale;
   var current;
   var lastFetch = 0;
-  async function append(meter) {
-    let previous = current?.meters.find((m) => meterKey(m) === meterKey(meter));
-    if (!canSave || !meter.scope)
-      return observe(meter, previous);
+  var paused = false;
+  var footer = document.createElement("footer");
+  var message = document.createElement("small");
+  var clear = document.createElement("button");
+  var cancel = document.createElement("button");
+  var confirm = document.createElement("button");
+  footer.hidden = true;
+  footer.append(message, clear, cancel, confirm);
+  root.after(footer);
+  clear.textContent = "Clear history";
+  cancel.textContent = "Cancel";
+  confirm.textContent = "Clear all";
+  confirm.hidden = cancel.hidden = true;
+  clear.onclick = () => {
+    message.textContent = "Clear all providers’ readings on this device?";
+    clear.hidden = true;
+    confirm.hidden = cancel.hidden = false;
+    cancel.focus();
+  };
+  cancel.onclick = () => {
+    confirm.hidden = cancel.hidden = true;
+    clear.hidden = false;
+    paint();
+    clear.focus();
+  };
+  footer.onkeydown = (event) => {
+    if (event.key === "Escape" && !cancel.hidden && !busy)
+      cancel.click();
+  };
+  confirm.onclick = async () => {
+    if (busy)
+      return;
+    busy = confirm.disabled = cancel.disabled = true;
     try {
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(meterKey(meter)));
-      const slot = "quota." + Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, "0")).join("");
-      if (!previous) {
-        const saved = await host.storage.get(slot, device);
-        if (saved?.scope === meter.scope && saved.reset === meter.reset && Array.isArray(saved.points) && saved.points.length <= 3361) {
-          let at = meter.reset - meter.duration - 1, used = 0;
-          const points = [];
-          for (const [seconds, percent] of saved.points) {
-            const time = meter.reset + seconds * 1000;
-            if (!Number.isInteger(seconds) || time <= at || time > meter.at || !Number.isFinite(percent) || percent < used || percent > 100)
-              throw Error("Invalid history");
-            points.push([time, percent]);
-            at = time;
-            used = percent;
-          }
-          if (points.length)
-            previous = { ...meter, at, used, points };
-        }
-      }
-      const next = observe(meter, previous);
-      const points = next.points.map(([t, p]) => [Math.trunc((t - next.reset) / 1000), Math.round(p * 100) / 100]);
-      await host.storage.set(slot, { scope: next.scope, reset: next.reset, points }, device);
-      return next;
+      await clearHistory(canSave ? host.storage : null);
+      paused = true;
+      current = { meters: [], errors: [], notice: "History cleared. Refresh to resume recording." };
+      cancel.hidden = confirm.hidden = true;
+      clear.hidden = false;
+      paint();
     } catch {
-      return observe(meter, previous);
+      message.textContent = "Could not clear all history. Try again.";
+    } finally {
+      busy = confirm.disabled = cancel.disabled = false;
     }
+  };
+  function append(meter) {
+    const prior = current?.meters.find((m) => meterKey(m) === meterKey(meter));
+    return appendReading(meter, prior, canSave ? host.storage : null);
   }
   function paint() {
     if (!current)
       return;
     render(root, current, locale);
+    footer.hidden = paused;
+    if (confirm.hidden) {
+      const memoryOnly = !canSave || current.meters.some((m) => !m.stored);
+      message.textContent = memoryOnly ? "Some history is only in this view." : current.meters.some((m) => m.past.length) ? "Saved on this device" : "History appears after a reset.";
+    }
   }
   async function refresh() {
-    if (busy || document.hidden)
+    if (busy || document.hidden || !confirm.hidden)
       return;
-    busy = true;
+    paused = false;
+    busy = clear.disabled = true;
     root.setAttribute("aria-busy", "true");
     try {
       const response = await host.serviceRequest({ method: "GET", path: "/snapshot" });
@@ -2082,7 +2224,7 @@ ${GUEST_UI_LOOK_CSS}`;
       current = { meters: (current?.meters ?? []).map((m) => ({ ...m, stale: true })), errors: [], notice };
     } finally {
       lastFetch = Date.now();
-      busy = false;
+      busy = clear.disabled = false;
       root.removeAttribute("aria-busy");
       paint();
     }
@@ -2109,7 +2251,7 @@ ${GUEST_UI_LOOK_CSS}`;
     });
     observer.observe(document.body);
     const tick = () => {
-      if (document.hidden)
+      if (document.hidden || paused || !confirm.hidden)
         return;
       if (Date.now() - lastFetch >= SAMPLE - 1e4)
         refresh();

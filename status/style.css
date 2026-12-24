@@ -12,11 +12,23 @@ h2 { font-size:13px; margin:10px 0 4px; font-weight:600 }
 .head,.tail { justify-content:space-between }
 .meter { margin-block:6px; outline-offset:1px; border-radius:3px }
 .meter:focus-visible { outline:2px solid var(--oc-focus) }
-.compact { display:grid; grid-template-columns:58px minmax(30px,1fr) 108px; gap:6px; align-items:center }
+.compact { display:grid; grid-template-columns:58px minmax(30px,1fr) 118px; gap:6px; align-items:center }
 .name,.result { overflow-wrap:anywhere }
 .name { min-width:0 }
 .result { text-align:end; font-size:12px; font-weight:600; margin-inline-start:auto }
 .result small,.compact small { display:block; font-weight:400 }
+.result small { text-wrap:balance }
+.history-note { margin-top:4px }
+.history { grid-column:1/-1; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin:2px 0 11px }
+.compact:has(.history) { row-gap:0 }
+.cycle { min-width:0; text-align:center }
+.cycle small { display:block; font-size:11px; text-wrap:balance }
+.cycle .plot { margin:0; opacity:.85 }
+footer:not([hidden]) { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:4px; border-top:1px solid var(--oc-border); padding:4px }
+footer small { margin-right:auto; flex:1 1 112px }
+footer button { font-size:11.5px; min-height:26px }
+footer button:last-child { color:var(--oc-error-text) }
+@container(max-width:245px) { .cycle small { max-width:68px; margin:auto } }
 .early { color:var(--oc-warning-text) }
 .safe { color:var(--oc-success-text) }
 .spent { color:var(--oc-error-text) }

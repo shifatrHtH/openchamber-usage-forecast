@@ -3,6 +3,8 @@ import { HOUR, SAMPLE, providers, forecast, meterKey } from '../service/forecast
 const svgNS = 'http://www.w3.org/2000/svg';
 const ink = 'var(--oc-info-text)';
 const list = new Map();
+const ordinals = new Intl.PluralRules('en', { type: 'ordinal' });
+const suffixes = { one: 'st', two: 'nd', few: 'rd', other: 'th' };
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -19,7 +21,8 @@ function plot(m, f, focus) {
     scale.append(el('span','','100%'),el('span','','0%'));
     box.append(scale);
   }
-  const w = focus ? 236 : 94, height = focus ? 86 : 40;
+  const archived = f.state === 'past';
+  const w = focus ? 236 : 94, height = focus ? 86 : archived ? 31 : 40;
   const right = w - 5, bottom = height - 5;
   const x = time => right - (m.reset - time) * (w - 10) / m.duration;
   const y = used => 5 + used * (height - 10) / 100;
@@ -45,7 +48,7 @@ function plot(m, f, focus) {
     line(`M5 ${height/2}H${right}`,'currentColor',1,'2 4',0.4);
     line(`M5 5L${right} ${bottom}`,'currentColor',1.4,'2 4');
   }
-  line(`M${here} 5V${bottom}`,'currentColor',1,'none',0.7);
+  if (!archived) line(`M${here} 5V${bottom}`,'currentColor',1,'none',0.7);
   let previous = 0, segment = [];
   function trace() {
     if (!segment.length) return;
@@ -78,7 +81,7 @@ function plot(m, f, focus) {
     line(`M${here} ${level}L${right} ${target}`,safe,2,'4 3');
     draw('circle',{cx:right,cy:target,r:2.6,fill:'var(--oc-bg)',stroke:safe,'stroke-width':1.7});
   }
-  draw('circle',{cx:here,cy:level,r:focus?3.8:3,fill:ink,stroke:'var(--oc-bg)','stroke-width':1.5});
+  draw('circle',{cx:here,cy:level,r:focus?3.8:archived?2.5:3,fill:ink,stroke:'var(--oc-bg)','stroke-width':1.5});
   if (focus && here < right - 32) draw('text',{x:here+4,y:level>height/2?15:bottom-3,fill:'var(--oc-fg)'},'Now');
   box.append(svg);
   return box;
@@ -92,12 +95,17 @@ function renderMeter(m, f, focus, now, locale) {
   section.tabIndex = 0;
   section.setAttribute('role','img');
   const weekly = m.duration > 5 * HOUR;
-  const fmt = (timestamp, date) => new Intl.DateTimeFormat(locale,{
-    ...(date ? {month:'short',day:'numeric'} : {}),hour:'numeric',minute:'2-digit',
-  }).format(timestamp);
+  const clock = new Intl.DateTimeFormat(locale,{hour:'numeric',minute:'2-digit'});
+  const fmt = (timestamp, showDay) => {
+    const time = clock.format(timestamp);
+    if (!showDay) return time;
+    const day = new Date(timestamp).getDate();
+    return `${day}${suffixes[ordinals.select(day)]}, ${time}`;
+  };
   const windowName = weekly ? 'Weekly' : '5-hour';
   const current = `${Math.round(100-m.used)}% left`;
-  const reset = `Reset ${fmt(m.reset, weekly || new Date(m.reset).toDateString() !== new Date(now).toDateString())}`;
+  const resetTime = fmt(m.reset, weekly || new Date(m.reset).toDateString() !== new Date(now).toDateString());
+  const reset = `Reset ${resetTime}`;
   const name = el('div',focus?'head':'name', m.model || windowName);
   name.append(el(focus?'span':'small','',current));
   let main, sub;
@@ -108,16 +116,35 @@ function renderMeter(m, f, focus, now, locale) {
     if (weekly) sub = `${minutes >= 60 ? Math.floor(minutes/60)+'h ' : ''}${minutes%60}m left`;
   } else if (f.state === 'safe') {
     main = `≈${Math.round(f.left)}% left`;
-    sub = 'at reset';
   } else main = {spent:'Limit reached',learning:'Estimating pace',stale:'Refresh needed'}[f.state];
   const result = el('div','result '+f.state,main);
+  if (f.state === 'safe') result.append(el('small','',resetTime));
   if (sub) result.append(el('small','',sub));
   const details = [providers[m.id],m.model,windowName,current, f.state==='early'?`Estimated cutoff ${main}`:main,sub,reset,`Updated ${fmt(m.at,false)}`].filter(Boolean).join(' · ');
   section.setAttribute('aria-label',details);
   section.title = details;
   const tail = el('div','tail');
-  if (focus) tail.append(el('small','',reset),result);
+  if (focus) {
+    if (f.state !== 'safe') tail.append(el('small','',reset));
+    tail.append(result);
+  }
   section.replaceChildren(name,plot(m,f,focus),focus?tail:result);
+  if (m.past.length) {
+    const strip = el('div','history');
+    const readings = [];
+    for (const cycle of m.past) {
+      const [at,used] = cycle.points.at(-1);
+      const label = fmt(cycle.reset,true);
+      const description = `Reset ${label} · Last reading: ${Math.round(100-used)}% left at ${fmt(at,true)}`;
+      const item = el('div','cycle');
+      item.title = description;
+      item.append(plot({...cycle,duration:m.duration,at,used},{state:'past'},false),el('small','',label));
+      strip.append(item);
+      readings.push(description);
+    }
+    section.append(strip);
+    section.setAttribute('aria-label',`${details}. Previous cycles: ${readings.join('; ')}`);
+  }
   return section;
 }
 
@@ -130,6 +157,7 @@ export function render(root, snapshot, locale, now=Date.now()) {
     const legend = el('div','legend');
     for (const text of ['Actual','Forecast','Even pace']) legend.append(el('span','',text));
     content.append(legend);
+    if (rows.some(r=>r.m.past.length)) content.append(el('p','history-note','Earlier cycles below each graph · oldest first'));
   }
   const keys = new Set(rows.map(row=>meterKey(row.m)));
   for (const key of list.keys()) if (!keys.has(key)) list.delete(key);
