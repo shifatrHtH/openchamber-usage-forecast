@@ -9,7 +9,7 @@ See which subscription limit is likely to run out first while you work. Usage Fo
 ## Install
 
 1. In OpenChamber Desktop 2.6.1 or newer, open **Settings → Extensions → Add extension**.
-2. Paste `https://github.com/shifatrHtH/openchamber-usage-forecast.git` for updates through OpenChamber, or select the [v1.1.0 ZIP](https://github.com/shifatrHtH/openchamber-usage-forecast/releases/download/v1.1.0/openchamber-usage-forecast-1.1.0.zip). Both include the prebuilt interface.
+2. Paste `https://github.com/shifatrHtH/openchamber-usage-forecast.git` for updates through OpenChamber, or select the [v1.1.1 ZIP](https://github.com/shifatrHtH/openchamber-usage-forecast/releases/download/v1.1.1/openchamber-usage-forecast-1.1.1.zip). Both include the prebuilt interface.
 3. Select **Usage Forecast → Review permissions**. Choose **Allow and enable** when ready. Open **Work Status → Usage Forecast**. No restart is needed.
 
 ## Reading the graph
