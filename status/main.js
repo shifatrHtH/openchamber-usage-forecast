@@ -1955,6 +1955,7 @@ ${GUEST_UI_LOOK_CSS}`;
   var svgNS = "http://www.w3.org/2000/svg";
   var ink = "var(--oc-info-text)";
   var list = new Map;
+  var pastPlots = new WeakMap;
   var ordinals = new Intl.PluralRules("en", { type: "ordinal" });
   var suffixes = { one: "st", two: "nd", few: "rd", other: "th" };
   function el2(tag, cls, text) {
@@ -1982,16 +1983,21 @@ ${GUEST_UI_LOOK_CSS}`;
     const end = f.state === "early" ? x(f.hit) : right;
     const svg = document.createElementNS(svgNS, "svg");
     svg.setAttribute("height", height);
-    svg.setAttribute("viewBox", `0 0 ${w} ${height}`);
-    svg.setAttribute("preserveAspectRatio", "none");
-    function draw(tag, attrs, text) {
+    const series = document.createElementNS(svgNS, "svg");
+    series.setAttribute("viewBox", `0 0 ${w} ${height}`);
+    series.setAttribute("preserveAspectRatio", "none");
+    svg.append(series);
+    const position = (px) => `${100 * px / w}%`;
+    function draw(tag, attrs, text, parent = series) {
       const part = document.createElementNS(svgNS, tag);
       for (const [key, value] of Object.entries(attrs))
         part.setAttribute(key, value);
       if (text)
         part.textContent = text;
-      svg.append(part);
+      parent.append(part);
+      return part;
     }
+    const dot = (cx, cy, r, fill, stroke = "none") => draw("circle", { cx: position(cx), cy, r, fill, stroke, "stroke-width": 1.5 }, null, svg);
     const line = (d, stroke, width = 1, dash = "none", opacity = 1) => draw("path", { d, fill: "none", stroke, "stroke-width": width, "stroke-dasharray": dash, opacity, "stroke-linejoin": "round" });
     const warn = "var(--oc-warning-text)", safe = "var(--oc-success-text)";
     if (f.state === "early")
@@ -2009,7 +2015,7 @@ ${GUEST_UI_LOOK_CSS}`;
       if (!segment.length)
         return;
       if (segment.length === 1)
-        draw("circle", { cx: segment[0][0], cy: segment[0][1], r: 1.5, fill: ink });
+        dot(segment[0][0], segment[0][1], 1.5, ink);
       else {
         const d = `M${segment.join(" L")}`;
         draw("path", { d: `${d}V${bottom}H${segment[0][0]}Z`, fill: ink, opacity: 0.12 });
@@ -2030,31 +2036,33 @@ ${GUEST_UI_LOOK_CSS}`;
     if (f.state === "early") {
       line(`M${here} ${level}L${end} ${bottom}`, warn, 2, "4 3");
       line(`M${end} ${bottom}H${right}`, warn, 2);
-      draw("path", { d: `M${end} ${bottom - 4}l4 4 -4 4 -4 -4Z`, fill: warn });
+      const marker = draw("svg", { x: position(end), y: bottom, width: 1, height: 1, overflow: "visible" }, null, svg);
+      draw("path", { d: "M0 -4l4 4 -4 4 -4 -4Z", fill: warn }, null, marker);
       if (focus && end - here > 52) {
         line(`M${end} 41V${bottom}`, warn, 1, "2 3");
-        draw("text", { x: Math.min(end + 11, right), y: 35, fill: warn, "text-anchor": "end" }, "Limit");
+        draw("text", { x: position(Math.min(end + 11, right)), y: 35, fill: warn, "text-anchor": "end" }, "Limit", svg);
       }
     } else if (f.state === "safe") {
       const target = y(100 - f.left);
       line(`M${here} ${level}L${right} ${target}`, safe, 2, "4 3");
-      draw("circle", { cx: right, cy: target, r: 2.6, fill: "var(--oc-bg)", stroke: safe, "stroke-width": 1.7 });
+      dot(right, target, 2.6, "var(--oc-bg)", safe);
     }
-    draw("circle", { cx: here, cy: level, r: focus ? 3.8 : archived ? 2.5 : 3, fill: ink, stroke: "var(--oc-bg)", "stroke-width": 1.5 });
-    if (focus && here < right - 32)
-      draw("text", { x: here + 4, y: level > height / 2 ? 15 : bottom - 3, fill: "var(--oc-fg)" }, "Now");
+    dot(here, level, focus ? 3.8 : archived ? 2.5 : 3, ink, "var(--oc-bg)");
+    if (focus && f.state !== "stale" && here < right - 44) {
+      draw("text", { x: position(here), dx: 5, y: level > height / 2 ? 16 : bottom - 4, fill: "var(--oc-fg)" }, "Now", svg);
+    }
     box.append(svg);
     return box;
   }
-  function renderMeter(m, f, focus, now, locale) {
+  function renderMeter(m, f, focus, now, clock, countdowns) {
     const key = meterKey(m);
     const section = list.get(key) ?? el2("div");
     list.set(key, section);
     section.className = focus ? "meter" : "meter compact";
+    section.classList.toggle("long-name", m.model.length > 8);
     section.tabIndex = 0;
     section.setAttribute("role", "img");
     const weekly = m.duration > 5 * HOUR;
-    const clock = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
     const fmt = (timestamp, showDay) => {
       const time = clock.format(timestamp);
       if (!showDay)
@@ -2065,65 +2073,95 @@ ${GUEST_UI_LOOK_CSS}`;
     const windowName = weekly ? "Weekly" : "5-hour";
     const current = `${Math.round(100 - m.used)}% left`;
     const resetTime = fmt(m.reset, weekly || new Date(m.reset).toDateString() !== new Date(now).toDateString());
-    const reset = `Reset ${resetTime}`;
+    const reset = m.reset > now ? `Resets ${resetTime}` : "";
     const name = el2("div", focus ? "head" : "name", m.model || windowName);
     name.append(el2(focus ? "span" : "small", "", current));
-    let main, sub;
+    let main, hit;
     if (f.state === "early") {
-      const hit = Math.round(f.hit / 60000) * 60000;
+      hit = Math.round(f.hit / 60000) * 60000;
       main = fmt(hit, true);
-      const minutes = Math.max(1, Math.round((hit - now) / 60000));
-      if (weekly)
-        sub = `${minutes >= 60 ? Math.floor(minutes / 60) + "h " : ""}${minutes % 60}m left`;
     } else if (f.state === "safe") {
       main = `≈${Math.round(f.left)}% left`;
     } else
       main = { spent: "Limit reached", learning: "Estimating pace", stale: "Refresh needed" }[f.state];
     const result = el2("div", "result " + f.state, main);
-    if (f.state === "safe")
-      result.append(el2("small", "", resetTime));
-    if (sub)
-      result.append(el2("small", "", sub));
-    const details = [providers[m.id], m.model, windowName, current, f.state === "early" ? `Estimated cutoff ${main}` : main, sub, reset, `Updated ${fmt(m.at, false)}`].filter(Boolean).join(" · ");
-    section.setAttribute("aria-label", details);
-    section.title = details;
+    const countdown = weekly && f.state === "early" ? el2("small", "countdown") : null;
+    if (countdown)
+      result.append(countdown);
+    const separateReset = focus && f.state === "early";
+    if (reset && !separateReset)
+      result.append(el2("small", "reset", reset));
     const tail = el2("div", "tail");
     if (focus) {
-      if (f.state !== "safe")
-        tail.append(el2("small", "", reset));
+      if (separateReset)
+        tail.append(el2("small", "reset", reset));
       tail.append(result);
     }
     section.replaceChildren(name, plot(m, f, focus), focus ? tail : result);
+    const readings = [];
     if (m.past.length) {
       const strip = el2("div", "history");
-      const readings = [];
       for (const cycle of m.past) {
         const [at, used] = cycle.points.at(-1);
         const label = fmt(cycle.reset, true);
         const description = `Reset ${label} · Last reading: ${Math.round(100 - used)}% left at ${fmt(at, true)}`;
         const item = el2("div", "cycle");
         item.title = description;
-        item.append(plot({ ...cycle, duration: m.duration, at, used }, { state: "past" }, false), el2("small", "", label));
+        if (!pastPlots.has(cycle))
+          pastPlots.set(cycle, plot({ ...cycle, duration: m.duration, at, used }, { state: "past" }, false));
+        if (m.past.length === 1)
+          item.append(el2("small", "previous", "Previous"));
+        item.append(pastPlots.get(cycle), el2("small", "", label));
         strip.append(item);
         readings.push(description);
       }
       section.append(strip);
-      section.setAttribute("aria-label", `${details}. Previous cycles: ${readings.join("; ")}`);
     }
+    const balance = f.state === "stale" ? `Last reading: ${current}` : `Current balance: ${current}`;
+    const estimate = f.state === "safe" ? `Projected balance at reset: ${Math.round(f.left)}% left` : f.state === "early" ? `Estimated cutoff ${main}` : main;
+    const updated = `Updated ${fmt(m.at, false)}`;
+    const history = readings.length ? `. Previous cycles: ${readings.join("; ")}` : "";
+    function update(time) {
+      let remaining;
+      if (countdown) {
+        const minutes = Math.max(1, Math.round((hit - time) / 60000));
+        const hours = Math.floor(minutes / 60), rest = minutes % 60;
+        const short = [hours && `${hours}h`, rest && `${rest}m`, "left"].filter(Boolean).join(" ");
+        if (countdown.textContent === short)
+          return;
+        countdown.textContent = short;
+        remaining = [hours && `${hours} hour${hours === 1 ? "" : "s"}`, rest && `${rest} minute${rest === 1 ? "" : "s"}`, "until cutoff"].filter(Boolean).join(" ");
+      }
+      const details = [providers[m.id], m.model, windowName, balance, estimate, remaining, reset, updated].filter(Boolean).join(" · ");
+      section.title = details;
+      section.setAttribute("aria-label", details + history);
+    }
+    update(now);
+    if (countdown)
+      countdowns.push(update);
     return section;
   }
   function render(root, snapshot, locale, now = Date.now()) {
     const active = document.activeElement;
+    const clock = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
     const rows = snapshot.meters.map((m) => ({ m, f: forecast(m, now) }));
     const focus = rows.filter((r) => r.f.hit).sort((a, b) => a.f.hit - b.f.hit)[0] ?? rows.find((r) => r.f.state !== "stale") ?? rows[0];
-    const content = document.createDocumentFragment();
+    const countdowns = [];
+    let index = 0;
+    function place(node) {
+      const previous = root.children[index++];
+      if (!previous)
+        root.append(node);
+      else if (previous !== node)
+        previous.replaceWith(node);
+    }
     if (focus) {
       const legend = el2("div", "legend");
       for (const text of ["Actual", "Forecast", "Even pace"])
         legend.append(el2("span", "", text));
-      content.append(legend);
-      if (rows.some((r) => r.m.past.length))
-        content.append(el2("p", "history-note", "Earlier cycles below each graph · oldest first"));
+      place(legend);
+      if (rows.some((r) => r.m.past.length > 1))
+        place(el2("p", "history-note", "Earlier cycles below, oldest first"));
     }
     const keys = new Set(rows.map((row) => meterKey(row.m)));
     for (const key of list.keys())
@@ -2133,19 +2171,33 @@ ${GUEST_UI_LOOK_CSS}`;
       const items = rows.filter((row) => row.m.id === id);
       if (!items.length && !snapshot.errors.includes(id))
         continue;
-      content.append(el2("h2", "", name));
+      place(el2("h2", "", name));
       for (const row of items)
-        content.append(renderMeter(row.m, row.f, row === focus, now, locale));
+        place(renderMeter(row.m, row.f, row === focus, now, clock, countdowns));
       if (snapshot.errors.includes(id) && !items.length)
-        content.append(el2("p", "", "No reading. Check Settings → Usage."));
+        place(el2("p", "", "No reading. Check Settings → Usage."));
     }
-    if (snapshot.notice)
-      content.append(el2("p", "", snapshot.notice));
-    if (!content.childNodes.length)
-      content.append(el2("p", "", "Connect a supported provider in Settings → Providers."));
-    root.replaceChildren(content);
-    if (root.contains(active))
+    if (snapshot.notice || !index) {
+      const notice = el2("p", "notice", snapshot.notice || "Connect a supported provider in Settings → Providers.");
+      notice.setAttribute("role", "status");
+      notice.tabIndex = -1;
+      place(notice);
+    }
+    while (root.children.length > index)
+      root.lastElementChild.remove();
+    if (document.activeElement !== active && root.contains(active))
       active.focus({ preventScroll: true });
+    const date = new Date(now);
+    return (time) => {
+      const next = new Date(time);
+      if (date.toDateString() !== next.toDateString() || date.getTimezoneOffset() !== next.getTimezoneOffset())
+        return false;
+      if (rows.some(({ m, f }) => now < m.reset !== time < m.reset || forecast(m, time).state !== f.state))
+        return false;
+      for (const update of countdowns)
+        update(time);
+      return true;
+    };
   }
 
   // src/main.js
@@ -2156,6 +2208,7 @@ ${GUEST_UI_LOOK_CSS}`;
   var canSave = false;
   var locale;
   var current;
+  var updateClock;
   var lastFetch = 0;
   var paused = false;
   var shared = false;
@@ -2170,11 +2223,16 @@ ${GUEST_UI_LOOK_CSS}`;
   footer.append(message, keep, clear, cancel, confirm);
   root.after(footer);
   message.setAttribute("role", "status");
+  message.id = "history-status";
+  cancel.setAttribute("aria-describedby", message.id);
+  confirm.setAttribute("aria-describedby", message.id);
   clear.textContent = "Clear history";
   keep.textContent = "Save on device";
   cancel.textContent = "Cancel";
   confirm.hidden = cancel.hidden = true;
   function ask(save) {
+    if (busy)
+      return;
     saving = save;
     message.textContent = save ? "No account ID. Saved history can combine accounts on this device. Clear history before switching accounts." : "Clear all providers’ readings and reset your history preference?";
     confirm.textContent = save ? "Save locally" : "Clear all";
@@ -2213,10 +2271,13 @@ ${GUEST_UI_LOOK_CSS}`;
       cancel.hidden = confirm.hidden = true;
       clear.hidden = false;
       paint();
+      (paused ? root.querySelector(".notice") : clear)?.focus();
     } catch {
       message.textContent = saving ? "Could not save on this device." : "Could not clear all history. Try again.";
     } finally {
       busy = confirm.disabled = cancel.disabled = false;
+      if (!cancel.hidden && (document.activeElement === document.body || document.activeElement === confirm))
+        cancel.focus();
     }
   };
   function append(meter, storage) {
@@ -2226,19 +2287,22 @@ ${GUEST_UI_LOOK_CSS}`;
   function paint() {
     if (!current)
       return;
-    render(root, current, locale);
+    updateClock = render(root, current, locale);
     footer.hidden = paused || !current.meters.length && !canSave;
     if (confirm.hidden) {
       keep.hidden = !canSave || shared || !current.meters.some((m) => !m.scope && !m.stale);
       const memoryOnly = !canSave || current.meters.some((m) => !m.stored);
-      message.textContent = !current.meters.length ? "" : memoryOnly ? "Session history only" : current.meters.some((m) => m.past.length) ? "Saved on this device" : "History appears after a reset.";
+      const status = !current.meters.length ? "" : memoryOnly ? "Session history only" : current.meters.some((m) => m.past.length) ? "Saved on this device" : "History appears after a reset.";
+      if (message.textContent !== status)
+        message.textContent = status;
     }
   }
   async function refresh() {
     if (busy || document.hidden || !confirm.hidden)
       return;
     paused = false;
-    busy = clear.disabled = keep.disabled = true;
+    busy = true;
+    clear.ariaDisabled = keep.ariaDisabled = "true";
     root.setAttribute("aria-busy", "true");
     try {
       const response = await host.serviceRequest({ method: "GET", path: "/snapshot" });
@@ -2259,17 +2323,22 @@ ${GUEST_UI_LOOK_CSS}`;
       current = { meters: [], errors: [], notice };
     } finally {
       lastFetch = Date.now();
-      busy = clear.disabled = keep.disabled = false;
+      busy = false;
+      clear.ariaDisabled = keep.ariaDisabled = null;
       root.removeAttribute("aria-busy");
       paint();
     }
   }
   host.onReady((ctx) => {
     applyHostReady(ctx, document.documentElement);
+    const localeChanged = locale !== ctx.locale;
     locale = ctx.locale;
     canSave = Boolean(ctx.features?.deviceStorage);
-    if (started)
-      return paint();
+    if (started) {
+      if (localeChanged)
+        paint();
+      return;
+    }
     started = true;
     host.onStatusControl((event) => {
       if (event.id === "refresh")
@@ -2288,9 +2357,10 @@ ${GUEST_UI_LOOK_CSS}`;
     const tick = () => {
       if (document.hidden || paused || !confirm.hidden)
         return;
-      if (Date.now() - lastFetch >= SAMPLE - 1e4)
+      const now = Date.now();
+      if (now - lastFetch >= SAMPLE - 1e4)
         refresh();
-      else
+      else if (!updateClock?.(now))
         paint();
     };
     const timer = setInterval(tick, 60000);
