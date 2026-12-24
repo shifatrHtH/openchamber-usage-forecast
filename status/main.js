@@ -1849,6 +1849,19 @@ ${GUEST_UI_LOOK_CSS}`;
   // src/history.js
   var device = { scope: "device" };
   var limit = 3;
+  var sharedKey = "history.keepUnidentified";
+  async function historyPolicy(storage) {
+    let shared = false;
+    if (storage) {
+      try {
+        shared = await storage.get(sharedKey, device) === true;
+      } catch {}
+    }
+    return { shared, storageFor: (meter) => meter.scope || shared ? storage : null };
+  }
+  function allowSharedHistory(storage) {
+    return storage.set(sharedKey, true, device);
+  }
   function record(meter, prior) {
     if (prior && (prior.scope !== meter.scope || meterKey(prior) !== meterKey(meter)))
       prior = null;
@@ -1885,6 +1898,8 @@ ${GUEST_UI_LOOK_CSS}`;
     return { reset: saved.reset, points };
   }
   async function appendReading(meter, prior, storage) {
+    if (!storage && prior?.stored)
+      prior = null;
     let next = record(meter, prior);
     if (!storage)
       return { ...next, stored: false };
@@ -1929,6 +1944,7 @@ ${GUEST_UI_LOOK_CSS}`;
   async function clearHistory(storage) {
     if (!storage)
       return;
+    await storage.delete(sharedKey, device);
     for (const key of await storage.keys(device)) {
       if (/^quota\.[a-f0-9]{64}(?:\.\d+)?$/.test(key))
         await storage.delete(key, device);
@@ -2142,29 +2158,38 @@ ${GUEST_UI_LOOK_CSS}`;
   var current;
   var lastFetch = 0;
   var paused = false;
+  var shared = false;
+  var saving = false;
   var footer = document.createElement("footer");
   var message = document.createElement("small");
   var clear = document.createElement("button");
+  var keep = document.createElement("button");
   var cancel = document.createElement("button");
   var confirm = document.createElement("button");
   footer.hidden = true;
-  footer.append(message, clear, cancel, confirm);
+  footer.append(message, keep, clear, cancel, confirm);
   root.after(footer);
+  message.setAttribute("role", "status");
   clear.textContent = "Clear history";
+  keep.textContent = "Save on device";
   cancel.textContent = "Cancel";
-  confirm.textContent = "Clear all";
   confirm.hidden = cancel.hidden = true;
-  clear.onclick = () => {
-    message.textContent = "Clear all providers’ readings on this device?";
-    clear.hidden = true;
+  function ask(save) {
+    saving = save;
+    message.textContent = save ? "No account ID. Saved history can combine accounts on this device. Clear history before switching accounts." : "Clear all providers’ readings and reset your history preference?";
+    confirm.textContent = save ? "Save locally" : "Clear all";
+    confirm.className = save ? "" : "spent";
+    keep.hidden = clear.hidden = true;
     confirm.hidden = cancel.hidden = false;
     cancel.focus();
-  };
+  }
+  clear.onclick = () => ask(false);
+  keep.onclick = () => ask(true);
   cancel.onclick = () => {
     confirm.hidden = cancel.hidden = true;
     clear.hidden = false;
     paint();
-    clear.focus();
+    (saving ? keep : clear).focus();
   };
   footer.onkeydown = (event) => {
     if (event.key === "Escape" && !cancel.hidden && !busy)
@@ -2175,37 +2200,45 @@ ${GUEST_UI_LOOK_CSS}`;
       return;
     busy = confirm.disabled = cancel.disabled = true;
     try {
-      await clearHistory(canSave ? host.storage : null);
-      paused = true;
-      current = { meters: [], errors: [], notice: "History cleared. Refresh to resume recording." };
+      if (saving) {
+        await allowSharedHistory(host.storage);
+        shared = true;
+        current.meters = await Promise.all(current.meters.map((m) => m.stale ? m : append(m, host.storage)));
+      } else {
+        await clearHistory(canSave ? host.storage : null);
+        shared = false;
+        paused = true;
+        current = { meters: [], errors: [], notice: "History cleared. Refresh to resume recording." };
+      }
       cancel.hidden = confirm.hidden = true;
       clear.hidden = false;
       paint();
     } catch {
-      message.textContent = "Could not clear all history. Try again.";
+      message.textContent = saving ? "Could not save on this device." : "Could not clear all history. Try again.";
     } finally {
       busy = confirm.disabled = cancel.disabled = false;
     }
   };
-  function append(meter) {
+  function append(meter, storage) {
     const prior = current?.meters.find((m) => meterKey(m) === meterKey(meter));
-    return appendReading(meter, prior, canSave ? host.storage : null);
+    return appendReading(meter, prior, storage);
   }
   function paint() {
     if (!current)
       return;
     render(root, current, locale);
-    footer.hidden = paused;
+    footer.hidden = paused || !current.meters.length && !canSave;
     if (confirm.hidden) {
+      keep.hidden = !canSave || shared || !current.meters.some((m) => !m.scope && !m.stale);
       const memoryOnly = !canSave || current.meters.some((m) => !m.stored);
-      message.textContent = memoryOnly ? "Some history is only in this view." : current.meters.some((m) => m.past.length) ? "Saved on this device" : "History appears after a reset.";
+      message.textContent = !current.meters.length ? "" : memoryOnly ? "Session history only" : current.meters.some((m) => m.past.length) ? "Saved on this device" : "History appears after a reset.";
     }
   }
   async function refresh() {
     if (busy || document.hidden || !confirm.hidden)
       return;
     paused = false;
-    busy = clear.disabled = true;
+    busy = clear.disabled = keep.disabled = true;
     root.setAttribute("aria-busy", "true");
     try {
       const response = await host.serviceRequest({ method: "GET", path: "/snapshot" });
@@ -2214,17 +2247,19 @@ ${GUEST_UI_LOOK_CSS}`;
       const { meters, errors } = JSON.parse(response.body);
       if (!Array.isArray(meters) || !Array.isArray(errors))
         throw Error("format");
-      const next = await Promise.all(meters.map(append));
+      const policy = await historyPolicy(canSave ? host.storage : null);
+      shared = policy.shared;
+      const next = await Promise.all(meters.map((m) => append(m, policy.storageFor(m))));
       for (const old of current?.meters ?? [])
         if (errors.includes(old.id))
           next.push({ ...old, stale: true });
       current = { meters: next, errors };
     } catch (error) {
       const notice = error.code === "NO_SERVICE" ? "Allow the local service in Settings → Extensions." : "Desktop usage unavailable. Check Settings → Usage, then refresh.";
-      current = { meters: (current?.meters ?? []).map((m) => ({ ...m, stale: true })), errors: [], notice };
+      current = { meters: [], errors: [], notice };
     } finally {
       lastFetch = Date.now();
-      busy = clear.disabled = false;
+      busy = clear.disabled = keep.disabled = false;
       root.removeAttribute("aria-busy");
       paint();
     }

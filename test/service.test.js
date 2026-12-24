@@ -54,4 +54,9 @@ test('isolated local service requires host approval and only returns allowed met
   assert.equal(result.meters.length,3);
   assert.ok(!JSON.stringify(result).includes('private-field'));
   assert.equal(requests.filter(p=>p.includes('tools=none')).length,1);
+  granted=false;
+  const paused=await read('/snapshot');
+  assert.equal(paused.status,503);
+  assert.deepEqual(await paused.json(),{error:'desktop_unavailable'});
+  assert.equal(requests.at(-1),'/api/guests');
 });

@@ -2,6 +2,21 @@ import { meterKey, observe, SAMPLE } from '../service/forecast.js';
 
 const device = {scope:'device'};
 const limit = 3;
+const sharedKey = 'history.keepUnidentified';
+
+// A provider label alone can't distinguish two people using the same device.
+export async function historyPolicy(storage) {
+  let shared = false;
+  if (storage) {
+    try { shared = await storage.get(sharedKey,device) === true; }
+    catch { /* Keep unidentified readings in memory if preferences are unavailable. */ }
+  }
+  return {shared, storageFor: meter => meter.scope || shared ? storage : null};
+}
+
+export function allowSharedHistory(storage) {
+  return storage.set(sharedKey,true,device);
+}
 
 // A closed cycle is a separate trace, never an input to today's pace.
 function record(meter, prior) {
@@ -44,6 +59,7 @@ function decode(saved, meter) {
 }
 
 export async function appendReading(meter, prior, storage) {
+  if (!storage && prior?.stored) prior = null;
   let next = record(meter,prior);
   if (!storage) return {...next,stored:false};
   try {
@@ -84,6 +100,7 @@ export async function appendReading(meter, prior, storage) {
 
 export async function clearHistory(storage) {
   if (!storage) return;
+  await storage.delete(sharedKey,device);
   for (const key of await storage.keys(device)) {
     if (/^quota\.[a-f0-9]{64}(?:\.\d+)?$/.test(key)) await storage.delete(key,device);
   }

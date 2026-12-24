@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { HOUR, SAMPLE, forecast } from '../service/forecast.js';
-import { appendReading, clearHistory } from '../src/history.js';
+import { appendReading, clearHistory, historyPolicy, allowSharedHistory } from '../src/history.js';
 
 const start = Date.UTC(2026,10,1);
 const reading = (index, duration = 5*HOUR) => ({
@@ -22,6 +22,32 @@ function device() {
     keys: async () => [...data.keys()],
   };
 }
+
+test('unidentified readings stay in the frame until the device owner opts in; clearing revokes consent', async()=>{
+  const store=device();
+  const meter=reading(0);
+  const initial=await historyPolicy(store);
+  const ephemeral=await appendReading(meter,null,initial.storageFor(meter));
+  assert.equal(ephemeral.stored,false);
+  assert.equal(store.data.size,0);
+  assert.equal(initial.storageFor({...meter,scope:'a'.repeat(64)}),store);
+  await allowSharedHistory(store);
+  const local=await historyPolicy(store);
+  assert.equal((await appendReading(meter,null,local.storageFor(meter))).stored,true);
+  const reopened=await historyPolicy(store);
+  assert.equal((await appendReading(reading(1),null,reopened.storageFor(meter))).past.length,1);
+  await clearHistory(store);
+  assert.equal((await historyPolicy(store)).storageFor(meter),null);
+  assert.equal(store.data.size,0);
+});
+
+test('unavailable device preferences do not prevent local in-memory readings',async()=>{
+  const store=device();
+  store.get=async()=>{throw Error('device unavailable')};
+  const policy=await historyPolicy(store);
+  assert.equal(policy.storageFor(reading(0)),null);
+  assert.equal((await historyPolicy(null)).storageFor(reading(0)),null);
+});
 
 test('device history survives reopening, retains three actual resets and never changes the active forecast', async()=>{
   const store=device();

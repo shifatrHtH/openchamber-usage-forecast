@@ -2,14 +2,14 @@
 
 See which subscription limit is likely to run out first while you work. Usage Forecast adds a separate **Work Status** section to OpenChamber Desktop. It shows the five-hour and weekly windows that Claude, Codex and OpenCode Go actually report. It costs no model tokens.
 
-<img src="usage-forecast.png" width="314" alt="Example: Claude's five-hour balance is projected to run out at 3:47 PM, before its 5 PM reset. The other limits appear below.">
+<img src="usage-forecast.png" width="308" alt="Example: a forecast for Claude's five-hour limit with three earlier cycles and weekly forecasts below.">
 
-*Example with simulated readings. The full section is shown here. In Work Status, scroll to see all the graphs.*
+*Preview with simulated readings. Scroll inside Work Status to see more graphs.*
 
 ## Install
 
 1. In OpenChamber Desktop 2.6.1 or newer, open **Settings → Extensions → Add extension**.
-2. Paste `https://github.com/shifatrHtH/openchamber-usage-forecast.git` or pick the [release ZIP](https://github.com/shifatrHtH/openchamber-usage-forecast/releases/download/v1.0.0/openchamber-usage-forecast-1.0.0.zip). The browser bundle ships prebuilt.
+2. Paste `https://github.com/shifatrHtH/openchamber-usage-forecast.git` for updates through OpenChamber, or select the [v1.1.0 ZIP](https://github.com/shifatrHtH/openchamber-usage-forecast/releases/download/v1.1.0/openchamber-usage-forecast-1.1.0.zip). Both include the prebuilt interface.
 3. Select **Usage Forecast → Review permissions**. Choose **Allow and enable** when ready. Open **Work Status → Usage Forecast**. No restart is needed.
 
 ## Reading the graph
@@ -24,9 +24,9 @@ The first reading starts with a dot. Estimates start after five minutes of windo
 - OpenChamber runs an approved Node service with your user account's permissions. The service reads the desktop port from `openchamber/settings.json` under the user configuration directory and checks its enabled extension registration. It only sends fixed GET requests to `127.0.0.1`. No provider credentials, model calls, shell commands or chat messages are requested. OpenChamber itself may refresh your subscription usage with the providers.
 - The section checks balances about every three minutes while visible. The optional activity report uses aggregate session statistics with tool details disabled. No conversations are sent to a third party. The service answers only authenticated health and snapshot requests from the host.
 - Each graph keeps the current cycle and up to three earlier recorded cycles, oldest first. Each small graph covers a full five-hour or weekly period, labelled by its reset time. The dot marks the last measured balance. Gaps mean no reading was available. Older cycles appear as resets happen; they do not change the live forecast.
-- Percentages and times are saved in OpenChamber's device storage per provider, model and limit. Without device storage they last only while the panel is open. A change in the account identifier starts a fresh history. When the host doesn't provide an identifier, accounts on this device share that provider's history. Before switching accounts, use **Clear history → Clear all** at the bottom of the section. After switching, use **Refresh** to resume.
+- When the desktop identifies your account, the extension can save history for that account on this device. When it can't, history lasts only while the panel is open unless you choose **Save on device → Save locally**. That choice applies to all unidentified providers and can mix accounts. Use **Clear history → Clear all** before switching accounts. **Refresh** resumes recording. See [Security and privacy](SECURITY.md).
 - If a provider is missing, verify its reading under **Settings → Usage**. A failed or expired reading cannot produce a live estimate. No graph is generated from credit balances or token counts.
 
 ## Develop
 
-Use Node 22+ and Bun. Run `npm ci --ignore-scripts`, `npm test`, then `npm run build`. Commit the rebuilt `status/main.js` alongside the source. A folder install points at your checkout. This is an independent community extension.
+Use Node 24, Bun 1.4.3 and Python 3. Run `npm ci --ignore-scripts`, `npm run build`, then `npm test`. Commit the rebuilt `status/main.js` alongside the source. Run `npm run package` to create an installable ZIP and SHA-256 file in `dist/`. The archive contains only the manifest, prebuilt runtime files, preview and documentation. This is an independent community extension.

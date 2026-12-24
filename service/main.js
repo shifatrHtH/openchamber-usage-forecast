@@ -19,12 +19,26 @@ async function desktopReader() {
     const response = await fetch(`http://127.0.0.1:${desktopPort}${path}`, {
       redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(8000),
     });
-    if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw Error('No reading');
-    return response.json();
+    if (!response.ok || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '')) {
+      await response.body?.cancel();
+      throw Error('No reading');
+    }
+    // Bound decoded bytes, including responses without a Content-Length header.
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.byteLength;
+      if (size > 2 * 1024 * 1024) throw Error('Reading too large');
+      chunks.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   };
-  const { guests } = await get('/api/guests');
-  if (!guests?.some(g => g.id === 'usage-forecast' && g.service?.granted && g.enabled !== false)) throw Error('Desktop unavailable');
-  return createReader(get);
+  const read = createReader(get);
+  return async () => {
+    const { guests } = await get('/api/guests');
+    if (!guests?.some(g => g.id === 'usage-forecast' && g.service?.granted === true && g.enabled === true)) throw Error('Desktop unavailable');
+    return read();
+  };
 }
 
 let reader;

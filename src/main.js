@@ -1,36 +1,45 @@
 import { connectHost } from '@openchamber/sdk';
 import { applyHostReady } from '@openchamber/sdk/ui';
 import { meterKey, SAMPLE } from '../service/forecast.js';
-import { appendReading, clearHistory } from './history.js';
+import { appendReading, clearHistory, historyPolicy, allowSharedHistory } from './history.js';
 import { render } from './chart.js';
 
 const host = connectHost();
 const root = document.querySelector('#root');
 let started = false, busy = false, canSave = false, locale, current, lastFetch = 0;
-let paused = false;
+let paused = false, shared = false, saving = false;
 const footer = document.createElement('footer');
 const message = document.createElement('small');
 const clear = document.createElement('button');
+const keep = document.createElement('button');
 const cancel = document.createElement('button');
 const confirm = document.createElement('button');
 footer.hidden = true;
-footer.append(message,clear,cancel,confirm);
+footer.append(message,keep,clear,cancel,confirm);
 root.after(footer);
+message.setAttribute('role','status');
 clear.textContent = 'Clear history';
+keep.textContent = 'Save on device';
 cancel.textContent = 'Cancel';
-confirm.textContent = 'Clear all';
 confirm.hidden = cancel.hidden = true;
-clear.onclick = () => {
-  message.textContent = 'Clear all providers’ readings on this device?';
-  clear.hidden = true;
+function ask(save) {
+  saving = save;
+  message.textContent = save
+    ? 'No account ID. Saved history can combine accounts on this device. Clear history before switching accounts.'
+    : 'Clear all providers’ readings and reset your history preference?';
+  confirm.textContent = save ? 'Save locally' : 'Clear all';
+  confirm.className = save ? '' : 'spent';
+  keep.hidden = clear.hidden = true;
   confirm.hidden = cancel.hidden = false;
   cancel.focus();
-};
+}
+clear.onclick = () => ask(false);
+keep.onclick = () => ask(true);
 cancel.onclick = () => {
   confirm.hidden = cancel.hidden = true;
   clear.hidden = false;
   paint();
-  clear.focus();
+  (saving ? keep : clear).focus();
 };
 footer.onkeydown = event => {
   if (event.key === 'Escape' && !cancel.hidden && !busy) cancel.click();
@@ -39,31 +48,39 @@ confirm.onclick = async () => {
   if (busy) return;
   busy = confirm.disabled = cancel.disabled = true;
   try {
-    await clearHistory(canSave ? host.storage : null);
-    paused = true;
-    current = {meters:[],errors:[],notice:'History cleared. Refresh to resume recording.'};
+    if (saving) {
+      await allowSharedHistory(host.storage);
+      shared = true;
+      current.meters = await Promise.all(current.meters.map(m=>m.stale ? m : append(m,host.storage)));
+    } else {
+      await clearHistory(canSave ? host.storage : null);
+      shared = false;
+      paused = true;
+      current = {meters:[],errors:[],notice:'History cleared. Refresh to resume recording.'};
+    }
     cancel.hidden = confirm.hidden = true;
     clear.hidden = false;
     paint();
   } catch {
-    message.textContent = 'Could not clear all history. Try again.';
+    message.textContent = saving ? 'Could not save on this device.' : 'Could not clear all history. Try again.';
   } finally {
     busy = confirm.disabled = cancel.disabled = false;
   }
 };
 
-function append(meter) {
+function append(meter,storage) {
   const prior = current?.meters.find(m=>meterKey(m)===meterKey(meter));
-  return appendReading(meter,prior,canSave ? host.storage : null);
+  return appendReading(meter,prior,storage);
 }
 
 function paint() {
   if (!current) return;
   render(root,current,locale);
-  footer.hidden = paused;
+  footer.hidden = paused || (!current.meters.length && !canSave);
   if (confirm.hidden) {
+    keep.hidden = !canSave || shared || !current.meters.some(m=>!m.scope && !m.stale);
     const memoryOnly = !canSave || current.meters.some(m=>!m.stored);
-    message.textContent = memoryOnly ? 'Some history is only in this view.' : current.meters.some(m=>m.past.length)
+    message.textContent = !current.meters.length ? '' : memoryOnly ? 'Session history only' : current.meters.some(m=>m.past.length)
       ? 'Saved on this device' : 'History appears after a reset.';
   }
 }
@@ -71,23 +88,25 @@ function paint() {
 async function refresh() {
   if (busy || document.hidden || !confirm.hidden) return;
   paused = false;
-  busy = clear.disabled = true;
+  busy = clear.disabled = keep.disabled = true;
   root.setAttribute('aria-busy','true');
   try {
     const response = await host.serviceRequest({method:'GET',path:'/snapshot'});
     if (response.status !== 200) throw Error('desktop');
     const {meters,errors} = JSON.parse(response.body);
     if (!Array.isArray(meters) || !Array.isArray(errors)) throw Error('format');
-    const next = await Promise.all(meters.map(append));
+    const policy = await historyPolicy(canSave ? host.storage : null);
+    shared = policy.shared;
+    const next = await Promise.all(meters.map(m=>append(m,policy.storageFor(m))));
     for (const old of current?.meters ?? []) if (errors.includes(old.id)) next.push({...old,stale:true});
     current = {meters:next, errors};
   } catch (error) {
     const notice = error.code === 'NO_SERVICE' ? 'Allow the local service in Settings → Extensions.'
       : 'Desktop usage unavailable. Check Settings → Usage, then refresh.';
-    current = {meters:(current?.meters ?? []).map(m=>({...m,stale:true})),errors:[],notice};
+    current = {meters:[],errors:[],notice};
   } finally {
     lastFetch = Date.now();
-    busy = clear.disabled = false;
+    busy = clear.disabled = keep.disabled = false;
     root.removeAttribute('aria-busy');
     paint();
   }
