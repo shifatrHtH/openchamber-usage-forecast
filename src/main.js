@@ -6,7 +6,7 @@ import { render } from './chart.js';
 
 const host = connectHost();
 const root = document.querySelector('#root');
-let started = false, busy = false, canSave = false, locale, current, lastFetch = 0;
+let started = false, busy = false, canSave = false, locale, current, updateClock, lastFetch = 0;
 let paused = false, shared = false, saving = false;
 const footer = document.createElement('footer');
 const message = document.createElement('small');
@@ -18,11 +18,15 @@ footer.hidden = true;
 footer.append(message,keep,clear,cancel,confirm);
 root.after(footer);
 message.setAttribute('role','status');
+message.id = 'history-status';
+cancel.setAttribute('aria-describedby',message.id);
+confirm.setAttribute('aria-describedby',message.id);
 clear.textContent = 'Clear history';
 keep.textContent = 'Save on device';
 cancel.textContent = 'Cancel';
 confirm.hidden = cancel.hidden = true;
 function ask(save) {
+  if (busy) return;
   saving = save;
   message.textContent = save
     ? 'No account ID. Saved history can combine accounts on this device. Clear history before switching accounts.'
@@ -61,10 +65,12 @@ confirm.onclick = async () => {
     cancel.hidden = confirm.hidden = true;
     clear.hidden = false;
     paint();
+    (paused ? root.querySelector('.notice') : clear)?.focus();
   } catch {
     message.textContent = saving ? 'Could not save on this device.' : 'Could not clear all history. Try again.';
   } finally {
     busy = confirm.disabled = cancel.disabled = false;
+    if (!cancel.hidden && (document.activeElement === document.body || document.activeElement === confirm)) cancel.focus();
   }
 };
 
@@ -75,20 +81,23 @@ function append(meter,storage) {
 
 function paint() {
   if (!current) return;
-  render(root,current,locale);
+  updateClock = render(root,current,locale);
   footer.hidden = paused || (!current.meters.length && !canSave);
   if (confirm.hidden) {
     keep.hidden = !canSave || shared || !current.meters.some(m=>!m.scope && !m.stale);
     const memoryOnly = !canSave || current.meters.some(m=>!m.stored);
-    message.textContent = !current.meters.length ? '' : memoryOnly ? 'Session history only' : current.meters.some(m=>m.past.length)
+    const status = !current.meters.length ? '' : memoryOnly ? 'Session history only' : current.meters.some(m=>m.past.length)
       ? 'Saved on this device' : 'History appears after a reset.';
+    if (message.textContent !== status) message.textContent = status;
   }
 }
 
 async function refresh() {
   if (busy || document.hidden || !confirm.hidden) return;
   paused = false;
-  busy = clear.disabled = keep.disabled = true;
+  busy = true;
+  // Native disabled would remove keyboard focus on every scheduled refresh.
+  clear.ariaDisabled = keep.ariaDisabled = 'true';
   root.setAttribute('aria-busy','true');
   try {
     const response = await host.serviceRequest({method:'GET',path:'/snapshot'});
@@ -106,7 +115,8 @@ async function refresh() {
     current = {meters:[],errors:[],notice};
   } finally {
     lastFetch = Date.now();
-    busy = clear.disabled = keep.disabled = false;
+    busy = false;
+    clear.ariaDisabled = keep.ariaDisabled = null;
     root.removeAttribute('aria-busy');
     paint();
   }
@@ -114,9 +124,13 @@ async function refresh() {
 
 host.onReady(ctx=>{
   applyHostReady(ctx,document.documentElement);
+  const localeChanged = locale !== ctx.locale;
   locale = ctx.locale;
   canSave = Boolean(ctx.features?.deviceStorage);
-  if (started) return paint();
+  if (started) {
+    if (localeChanged) paint();
+    return;
+  }
   started = true;
   host.onStatusControl(event=>{ if(event.id==='refresh') void refresh(); });
   void host.setStatusControls([{kind:'button',id:'refresh',label:'Refresh'}]).catch(()=>{
@@ -131,8 +145,9 @@ host.onReady(ctx=>{
   observer.observe(document.body);
   const tick=()=>{
     if (document.hidden || paused || !confirm.hidden) return;
-    if (Date.now()-lastFetch >= SAMPLE-10000) void refresh();
-    else paint();
+    const now = Date.now();
+    if (now-lastFetch >= SAMPLE-10000) void refresh();
+    else if (!updateClock?.(now)) paint();
   };
   const timer=setInterval(tick,60000);
   document.addEventListener('visibilitychange',tick);
